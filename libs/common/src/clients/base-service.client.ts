@@ -2,12 +2,21 @@ import { Injectable, Logger } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { AxiosError } from 'axios';
 import { firstValueFrom } from 'rxjs';
+import { ErrorKey } from '../constants/error-codes.constant';
 import { AppException } from '../exceptions/app.exception';
+
+/** Statuses that are the other service's decision, passed on with its message. */
+const PASSED_THROUGH: Record<number, ErrorKey> = {
+  409: 'CONFLICT',
+  422: 'BUSINESS_RULE_VIOLATION',
+};
 
 /**
  * Base class for service-to-service HTTP clients. One error rule for every service:
  * - 404 from the other service is a real answer ("does not exist") → returns null
- * - anything else (timeout, connection refused, 5xx, 401, ...) → throws
+ * - 409 or 422 is a real answer too ("not allowed in this state") → rethrown as the
+ *   same status with the other service's message
+ * - anything else (timeout, connection refused, 5xx, 401, 400, ...) → throws
  *   SERVICE_UNAVAILABLE (503)
  *
  * Callers can therefore trust a null, and never act on half-known data because an
@@ -46,10 +55,16 @@ export abstract class BaseServiceClient {
           : await firstValueFrom(this.httpService.post<T>(path, body ?? {}));
       return response.data;
     } catch (error) {
-      const status = (error as AxiosError).response?.status;
+      const response = (error as AxiosError).response;
+      const status = response?.status;
 
       if (status === 404) {
         return null;
+      }
+
+      const passedThrough = status ? PASSED_THROUGH[status] : undefined;
+      if (passedThrough) {
+        throw new AppException(passedThrough, remoteMessage(response?.data));
       }
 
       this.logger.warn(
@@ -58,4 +73,13 @@ export abstract class BaseServiceClient {
       throw new AppException('SERVICE_UNAVAILABLE');
     }
   }
+}
+
+/** The error message from a standard error body ({ error: { message } }), if any. */
+function remoteMessage(data: unknown): string | undefined {
+  const message = (data as { error?: { message?: unknown } } | undefined)?.error
+    ?.message;
+  return typeof message === 'string' && message.length > 0
+    ? message
+    : undefined;
 }

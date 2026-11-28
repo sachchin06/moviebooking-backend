@@ -77,3 +77,28 @@ export enum SeatHoldStatus {
   EXPIRED = 'EXPIRED',
   RELEASED = 'RELEASED',
 }
+
+// M7: Payment Service enums
+export enum PaymentProvider {
+  /** In-process stand-in for Stripe, used until the real Stripe gateway is added. */
+  MOCK = 'MOCK',
+  STRIPE = 'STRIPE',
+}
+
+/**
+ * - CREATED: a checkout session is open; at most one per booking (filtered unique index)
+ * - SUCCEEDED: the provider took the money (the booking may still need a refund)
+ * - FAILED: the provider reported that the payment failed
+ * - EXPIRED: the checkout session closed without a payment
+ */
+export enum PaymentStatus {
+  CREATED = 'CREATED',
+  SUCCEEDED = 'SUCCEEDED',
+  FAILED = 'FAILED',
+  EXPIRED = 'EXPIRED',
+}
+
+/** REQUIRED: money was taken but the booking could not be confirmed. */
+export enum RefundStatus {
+  REQUIRED = 'REQUIRED',
+}

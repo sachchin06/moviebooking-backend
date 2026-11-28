@@ -29,6 +29,10 @@ export * from './entities/booking.entity';
 export * from './entities/booking-seat.entity';
 export * from './entities/seat-hold.entity';
 
+// Entities - M7: Payment Service
+export * from './entities/payment.entity';
+export * from './entities/payment-event.entity';
+
 // Enums
 export * from './enums';
 
@@ -37,3 +41,6 @@ export * from './domain/booking-transitions';
 
 // Maintenance
 export * from './repair/seat-conflicts';
+
+// Database errors
+export * from './errors/duplicate-key';

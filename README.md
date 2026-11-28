@@ -7,7 +7,7 @@ A NestJS microservices backend for booking cinema seats, built so that one seat 
 
 ## Overview
 
-Theatre staff set up theatres, screens, seats, movies and shows; guests pick seats and hold them while they pay. Five NestJS services share one SQL Server database, use Redis for seat locks and publish booking events to RabbitMQ. The interesting part is concurrency: many guests can ask for the same seat at the same moment, from any number of service instances, while Redis may be down. A unique index in the database makes a second live claim on a seat impossible, and integration tests against real SQL Server, Redis and RabbitMQ prove it under concurrent requests.
+Theatre staff set up theatres, screens, seats, movies and shows; guests pick seats, hold them and pay. Six NestJS services share one SQL Server database, use Redis for seat locks and publish booking events to RabbitMQ. The interesting part is concurrency: many guests can ask for the same seat at the same moment, from any number of service instances, while Redis may be down. A unique index in the database makes a second live claim on a seat impossible, and integration tests against real SQL Server, Redis and RabbitMQ prove it under concurrent requests.
 
 ## Architecture
 
@@ -21,13 +21,17 @@ flowchart LR
         movie[movie :3003<br/>catalogue, requests]
         show[show :3004<br/>shows, prices]
         booking[booking :3005<br/>holds, bookings]
+        payment[payment :3006<br/>checkout, webhooks]
     end
+
+    provider([Payment provider<br/>mock today])
 
     db[(SQL Server<br/>one database,<br/>tables owned per service)]
     redis[(Redis<br/>seat locks)]
     mq[[RabbitMQ<br/>booking.events]]
 
-    client --> identity & theatre & movie & show & booking
+    client --> identity & theatre & movie & show & booking & payment
+    provider -- signed webhooks --> payment
 
     identity -- internal REST --> theatre
     theatre -- internal REST --> identity
@@ -37,10 +41,11 @@ flowchart LR
     show -- internal REST --> booking
     booking -- internal REST --> show
     booking -- internal REST --> theatre
+    payment -- internal REST --> booking
 
     booking --> redis
     booking -- publishes --> mq
-    identity & theatre & movie & show & booking --> db
+    identity & theatre & movie & show & booking & payment --> db
 ```
 
 | Service | Port | Owns these tables |
@@ -50,14 +55,15 @@ flowchart LR
 | movie | 3003 | `movies`, `movie_images`, `movie_requests` |
 | show | 3004 | `shows`, `show_prices` |
 | booking | 3005 | `bookings`, `booking_seats`, `seat_holds` |
+| payment | 3006 | `payments`, `payment_events` |
 
-- **Shared libraries.** `@moviebooking/common` holds service start-up (helmet, CORS, validation, error filter, Swagger), JWT and role guards, the internal API guard, the service-to-service HTTP client and ID encryption. `@moviebooking/database` holds the TypeORM entities, the 11 migrations, the booking state machine's transition table and the seat-conflict repair command.
+- **Shared libraries.** `@moviebooking/common` holds service start-up (helmet, CORS, validation, error filter, Swagger), JWT and role guards, the internal API guard, the service-to-service HTTP client and ID encryption. `@moviebooking/database` holds the TypeORM entities, the 12 migrations, the booking state machine's transition table and the seat-conflict repair command.
 - **One database.** Every service connects to the same SQL Server database but maps only the tables it owns and never joins another service's tables at runtime.
-- **Internal REST.** Services call each other on `/api/internal/*` with an `X-Internal-Key` header. The shared client times out after 2 seconds, returns `null` for a 404 and turns every other failure into 503.
+- **Internal REST.** Services call each other on `/api/internal/*` with an `X-Internal-Key` header. The shared client times out after 2 seconds, returns `null` for a 404, passes a 409 or 422 on with the other service's message, and turns every other failure into 503.
 - **Events.** The booking service publishes `booking.confirmed`, `booking.expired` and `booking.failed` to the `booking.events` topic exchange after each transaction commits. Nothing consumes them yet.
 - **Redis.** Short-lived seat locks in front of the database, used only by the booking service.
 
-There are 57 public and 20 internal endpoints across the five services. More detail: [docs/architecture.md](docs/architecture.md).
+There are 60 public and 20 internal endpoints across the six services. More detail: [docs/architecture.md](docs/architecture.md).
 
 ## Service status
 
@@ -67,8 +73,8 @@ There are 57 public and 20 internal endpoints across the five services. More det
 | theatre | Working | Theatres, screens, seats with bulk create and update, theatre-admin assignment; refuses to deactivate a theatre or screen with future shows | No integration tests | 50 unit |
 | movie | Working | Movie catalogue, image URLs with a primary image, movie requests from theatre admins and their review | Images are URLs, there is no file upload; no integration tests | 26 unit |
 | show | Working | Show scheduling without overlaps per screen, prices per seat type | No integration tests | 74 unit |
-| booking | Working | Seat availability, seat holds, the booking state machine, expiry sweep, internal endpoints for a payment service, events | Nothing calls the payment endpoints yet; events can be lost (no outbox); holds don't yet check that the show hasn't started | 120 unit, 16 integration |
-| payment | Not started | | | |
+| booking | Working | Seat availability, seat holds, the booking state machine, expiry sweep, internal endpoints for the payment service, events | Events can be lost (no outbox); holds don't yet check that the show hasn't started | 120 unit, 16 integration |
+| payment | Working, mock provider | Checkout sessions, signed webhooks applied once each, late and double payments flagged for refund, a refund review queue for super admins | Only a mock provider, no Stripe yet; refunds are recorded, not issued; no integration tests in CI | 96 unit |
 | notification | Not started | | | |
 | web-admin | Not started | | | |
 
@@ -76,8 +82,8 @@ There are 57 public and 20 internal endpoints across the five services. More det
 
 1. `GET /api/shows/:showId/seats/availability` lists every seat as AVAILABLE, HELD or SOLD, with its price.
 2. `POST /api/bookings/hold` takes Redis locks on the seats, then in one transaction reclaims expired holds on them, checks they are free, and writes the booking, its seats (with price and seat-code snapshots) and one ACTIVE hold per seat. The guest gets a 10-character booking reference and 5 minutes.
-3. A payment service calls `POST /api/internal/bookings/:ref/mark-payment-pending`. The deadline becomes 10 minutes from now, but never more than 15 minutes after the booking was created.
-4. `POST /api/internal/bookings/:ref/confirm` confirms the booking, turns its holds into CONVERTED (sold) and publishes `booking.confirmed`.
+3. `POST /api/payments/checkout` with the booking reference and email (payment service) calls the booking service's `mark-payment-pending`: the deadline becomes 10 minutes from now, but never more than 15 minutes after the booking was created. It then opens a checkout session for the booking's total and returns its URL. Asking again returns the same session.
+4. The provider reports the payment on `POST /api/payments/webhook`. The payment service checks the signature, records the event once, and calls `POST /api/internal/bookings/:ref/confirm`, which confirms the booking, turns its holds into CONVERTED (sold) and publishes `booking.confirmed`. An expired or failed session fails the booking instead, releasing its seats.
 5. The guest can poll `GET /api/bookings/:ref`, and can cancel with `POST /api/bookings/:ref/cancel` (with their email) while the booking is still HOLDING. A sweep every minute expires anything overdue.
 
 ```mermaid
@@ -112,13 +118,15 @@ Each has a longer write-up in [docs/adr/](docs/adr/).
 
 **Row locks make cancel and confirm take turns.** A guest cancelling while the payment confirms could leave a paid booking marked as failed. Every transition reads the booking with `pessimistic_write` (`UPDLOCK, ROWLOCK` on SQL Server), checks the state machine, then writes, so the second caller sees the first one's result. An integration test races the two and never finds a confirmed booking overwritten. ([ADR 0005](docs/adr/0005-row-locks-for-booking-transitions.md))
 
-**Fail closed when another service cannot answer.** If "does this show have bookings?" times out and is read as "no", a show with bookings could be deleted. The shared client treats only a 404 as an answer; timeouts, refused connections and other errors become 503, and yes/no checks never default to "no". ([ADR 0006](docs/adr/0006-fail-closed-on-dependency-failure.md))
+**Fail closed when another service cannot answer.** If "does this show have bookings?" times out and is read as "no", a show with bookings could be deleted. The shared client treats only a 404, 409 or 422 as an answer; timeouts, refused connections and other errors become 503, and yes/no checks never default to "no". ([ADR 0006](docs/adr/0006-fail-closed-on-dependency-failure.md))
+
+**Each webhook event counts once.** Providers deliver webhooks at least once, so the same event can arrive twice, or twice at the same moment. The signature is checked over the raw request body, then the event is inserted under a unique `(provider, event_id)` index; an event already processed returns 200 and changes nothing. If the booking service cannot answer, the event stays unprocessed and the provider's retry finishes it. Two filtered unique indexes back this up: one open checkout session per booking, and one payment per booking that counts as paid, so a second charge is flagged for a refund instead of being counted twice. ([ADR 0011](docs/adr/0011-webhook-events-count-once.md))
 
 **Internal routes need a key, compared in constant time.** The internal routes include "confirm this booking", on the same port as the public API. They require `X-Internal-Key` to match `INTERNAL_API_KEY`; both values are hashed with SHA-256 and compared with `crypto.timingSafeEqual`, so neither the timing nor the key length leaks. Every service refuses to start without the key. ([ADR 0007](docs/adr/0007-internal-api-key.md))
 
 **Public IDs are encrypted.** Sequential integer keys in URLs let anyone count records. Public responses carry IDs encrypted with AES-256-GCM (random 12-byte IV, 16-byte tag, base64url). Incoming IDs that do not decrypt, including plain numbers, get 400. Services use plain integers between themselves. ([ADR 0008](docs/adr/0008-encrypted-public-ids.md))
 
-**A late payment goes to PENDING_REVIEW.** A payment can complete after the reservation deadline, when the seats may already be on sale again. Confirming would risk a double sale, and rejecting would keep money for nothing, so the booking moves to PENDING_REVIEW and its holds are released in the same transaction. Admins can list these bookings by status; deciding on a refund is manual, and there is no endpoint for it yet. ([ADR 0009](docs/adr/0009-late-payment-to-pending-review.md))
+**A late payment goes to PENDING_REVIEW.** A payment can complete after the reservation deadline, when the seats may already be on sale again. Confirming would risk a double sale, and rejecting would keep money for nothing, so the booking moves to PENDING_REVIEW and its holds are released in the same transaction. The payment service records that the payment needs a refund and lists it in a super-admin review queue; issuing the refund is still manual. ([ADR 0009](docs/adr/0009-late-payment-to-pending-review.md))
 
 **One shared database, for now.** A database per service brings cross-service consistency problems long before a project this size gets the benefits. Each service owns its tables and asks other services over REST rather than joining their tables, and bookings snapshot prices and seat codes, so a later split is possible. Foreign keys do cross ownership lines today, and a migration can affect several services. ([ADR 0010](docs/adr/0010-shared-database.md))
 
@@ -151,6 +159,7 @@ Fill in `.env`. These must be set:
 - `JWT_SECRET` and `JWT_REFRESH_SECRET`;
 - `ID_ENCRYPTION_KEY`;
 - `INTERNAL_API_KEY` (the same value for every service; `.env.example` shows how to generate one);
+- `PAYMENT_WEBHOOK_SECRET`, which signs and verifies payment webhooks;
 - `ADMIN_NAME`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` for the first super admin, created by a migration;
 - `REDIS_PASSWORD`, `RABBITMQ_USER` and `RABBITMQ_PASSWORD`, which Docker Compose also reads.
 
@@ -170,6 +179,7 @@ npm run start:dev -w @moviebooking/theatre-service
 npm run start:dev -w @moviebooking/movie-service
 npm run start:dev -w @moviebooking/show-service
 npm run start:dev -w @moviebooking/booking-service
+npm run start:dev -w @moviebooking/payment-service
 ```
 
 Outside production, each service serves Swagger at `http://localhost:<port>/api/docs`. A Postman collection is in [docs/MovieBooking.postman_collection.json](docs/MovieBooking.postman_collection.json).
@@ -178,7 +188,7 @@ Build order, ports, the seat-conflict repair command and test settings are cover
 
 ## Testing
 
-- **Unit tests** (388 in seven packages) cover services, guards, the state machine, the HTTP client, ID encryption and the repair command, with dependencies mocked. Each package sets a coverage floor in its `package.json`.
+- **Unit tests** (495 in eight packages) cover services, guards, the state machine, the HTTP client, ID encryption, the repair command and webhook handling, with dependencies mocked. The payment tests run the checkout-to-webhook journey over HTTP against in-memory tables that enforce the migration's unique indexes. Each package sets a coverage floor in its `package.json`.
 - **Integration tests** (16, booking service) run the real booking code against real SQL Server, Redis and RabbitMQ; only the show and theatre clients are faked. They cover 20 concurrent holds on one seat with and without Redis, overlapping seat sets, hold to confirm with the RabbitMQ event, expiry and reclaim, the sweep, confirm racing cancel, confirm racing a new hold, and the repair command on planted conflicts.
 
 ```bash
@@ -192,7 +202,8 @@ CI runs lint, type-check and unit tests with coverage on every pull request and 
 
 ## Known limitations
 
-- **No payment or notification service.** The booking service exposes the internal endpoints a payment service would call, but nothing calls them yet, and no tickets or emails are sent.
+- **Payments use a mock provider.** Checkout and webhooks follow Stripe's formats, but no real money moves until a Stripe gateway is added. Refunds are recorded for review, not issued.
+- **No notification service.** No tickets or emails are sent.
 - **Events can be lost.** Events are published after the transaction commits, without an outbox. If the process stops between the two, the event is never sent.
 - **One shared internal key.** Every service uses the same `INTERNAL_API_KEY`, so a leak opens every internal route, and a route cannot tell which service called it.
 - **Logout does not revoke tokens.** Access and refresh tokens stay valid until they expire.
@@ -201,7 +212,7 @@ CI runs lint, type-check and unit tests with coverage on every pull request and 
 
 ## Roadmap
 
-Payment, a transactional outbox, notifications, auth hardening and the rest are planned in [ROADMAP.md](ROADMAP.md).
+A Stripe gateway, a transactional outbox, notifications, auth hardening and the rest are planned in [ROADMAP.md](ROADMAP.md).
 
 ## How this was built
 

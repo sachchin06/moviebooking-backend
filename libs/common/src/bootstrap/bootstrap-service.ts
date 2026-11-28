@@ -25,6 +25,8 @@ export interface BootstrapServiceOptions {
   };
   /** ValidationPipe implicit type conversion (default true). */
   implicitConversion?: boolean;
+  /** Keep each request's unparsed body on req.rawBody, e.g. to verify webhook signatures (default false). */
+  rawBody?: boolean;
 }
 
 /**
@@ -39,7 +41,9 @@ export async function bootstrapService(
   // Refuse to start without the key that protects /internal routes.
   assertRequiredEnv([INTERNAL_API_KEY_ENV]);
 
-  const app = await NestFactory.create(appModule);
+  const app = await NestFactory.create(appModule, {
+    rawBody: options.rawBody ?? false,
+  });
   const config = app.get(ConfigService);
   const logger = new Logger(options.serviceName);
   const isProduction = config.get<string>('NODE_ENV') === 'production';

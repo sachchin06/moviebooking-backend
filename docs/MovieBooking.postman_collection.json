@@ -37,6 +37,10 @@
 			"value": "http://localhost:3005/api"
 		},
 		{
+			"key": "payment_url",
+			"value": "http://localhost:3006/api"
+		},
+		{
 			"key": "access_token",
 			"value": ""
 		},
@@ -70,6 +74,14 @@
 		},
 		{
 			"key": "booking_ref",
+			"value": ""
+		},
+		{
+			"key": "booking_email",
+			"value": "guest@example.com"
+		},
+		{
+			"key": "session_id",
 			"value": ""
 		},
 		{
@@ -1602,6 +1614,136 @@
 							}
 						}
 					]
+				}
+			]
+		},
+		{
+			"name": "6. Payment Service",
+			"item": [
+				{
+					"name": "Start Checkout",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"const body = pm.response.json();",
+									"if (body.success) {",
+									"    pm.collectionVariables.set('session_id', body.data.checkoutUrl.split('/').pop());",
+									"}"
+								]
+							}
+						}
+					],
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"bookingRef\": \"{{booking_ref}}\",\n  \"email\": \"{{booking_email}}\"\n}"
+						},
+						"url": {
+							"raw": "{{payment_url}}/payments/checkout",
+							"host": [
+								"{{payment_url}}"
+							],
+							"path": [
+								"payments",
+								"checkout"
+							]
+						}
+					}
+				},
+				{
+					"name": "Mock Checkout Page (development only)",
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{payment_url}}/payments/mock-checkout/{{session_id}}",
+							"host": [
+								"{{payment_url}}"
+							],
+							"path": [
+								"payments",
+								"mock-checkout",
+								"{{session_id}}"
+							]
+						}
+					}
+				},
+				{
+					"name": "Mock Pay (development only)",
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{payment_url}}/payments/mock-checkout/{{session_id}}/pay",
+							"host": [
+								"{{payment_url}}"
+							],
+							"path": [
+								"payments",
+								"mock-checkout",
+								"{{session_id}}",
+								"pay"
+							]
+						}
+					}
+				},
+				{
+					"name": "Mock Expire (development only)",
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{payment_url}}/payments/mock-checkout/{{session_id}}/expire",
+							"host": [
+								"{{payment_url}}"
+							],
+							"path": [
+								"payments",
+								"mock-checkout",
+								"{{session_id}}",
+								"expire"
+							]
+						}
+					}
+				},
+				{
+					"name": "Refund Review Queue (super admin)",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{payment_url}}/payments/review-queue",
+							"host": [
+								"{{payment_url}}"
+							],
+							"path": [
+								"payments",
+								"review-queue"
+							]
+						}
+					}
 				}
 			]
 		}

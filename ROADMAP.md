@@ -12,18 +12,19 @@ What is finished, and what comes next in the order I plan to build it. Each mile
 | Core service refactors | Show scheduling serialised per screen with `sp_getapplock`. Shows with bookings cannot be moved or deleted. Theatres and screens with future shows cannot be deactivated. Login gives one generic error. `mustChangePassword` is enforced in every service. |
 | Double-booking guarantee | One filtered unique index covers both reserved (ACTIVE) and sold (CONVERTED) holds. Expired holds are reclaimed by the next request. A repair command handles conflicting legacy data. |
 | Integration tests | The booking service runs against real SQL Server, Redis and RabbitMQ, locally and in CI. Concurrency, races, expiry and the full flow are covered. |
+| Payment service (mock provider) | `POST /api/payments/checkout` moves a booking to PAYMENT_PENDING and opens a session. Signed webhooks are recorded once per event ID and confirm or fail the booking; a replayed event changes nothing. Late and double payments are flagged for a refund and listed in a super-admin review queue. The mock uses Stripe's signature scheme and event shape. |
 
 ## Next
 
-### 1. Payment service
+### 1. Stripe gateway
 
-**Goal:** a booking can be paid for, using Stripe Checkout in test mode.
+**Goal:** real Stripe Checkout in test mode behind the existing gateway interface.
 
-- `POST /api/payments/checkout { bookingRef }` calls the booking service's `mark-payment-pending` and creates a Checkout session.
-- A webhook endpoint verifies Stripe's signature, records each event in a `payments` table with a unique `stripe_event_id`, and calls `confirm` or `fail` on the booking service.
-- A late payment already moves a booking to `PENDING_REVIEW`; the payment service records the refund that is then needed.
+- A `StripePaymentGateway` creates Checkout sessions (`client_reference_id` = booking reference, the return URLs from `PAYMENT_SUCCESS_URL` and `PAYMENT_CANCEL_URL`) and verifies webhooks with the Stripe SDK; `PAYMENT_PROVIDER=stripe` selects it.
+- Stripe sessions last at least 30 minutes, longer than the booking's payment window, so a guest can still pay after the deadline; the existing PENDING_REVIEW and refund path handles that. A session the guest abandons can be expired through the API when the booking expires.
+- Issuing a refund for a payment in the review queue, through Stripe's refund API.
 
-**Done when:** with the Stripe CLI forwarding webhooks, a test card takes a booking from HOLDING to CONFIRMED, and replaying the same webhook event changes nothing.
+**Done when:** with the Stripe CLI forwarding webhooks, a test card takes a booking from HOLDING to CONFIRMED, and `stripe events resend` of the same event changes nothing.
 
 ### 2. Reliable events (transactional outbox)
 

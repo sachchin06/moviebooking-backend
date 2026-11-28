@@ -68,6 +68,28 @@ Each service reads only its own port variable:
 | movie | `@moviebooking/movie-service` | `MOVIE_SERVICE_PORT` | 3003 |
 | show | `@moviebooking/show-service` | `SHOW_SERVICE_PORT` | 3004 |
 | booking | `@moviebooking/booking-service` | `BOOKING_SERVICE_PORT` | 3005 |
+| payment | `@moviebooking/payment-service` | `PAYMENT_SERVICE_PORT` | 3006 |
+
+## Paying with the mock provider
+
+The payment service uses a mock provider for now (`PAYMENT_PROVIDER=mock`, the default; any other value stops the service at start-up, and so does the mock with `NODE_ENV=production`). It needs `PAYMENT_WEBHOOK_SECRET`, at least 16 characters, and calls the booking service at `BOOKING_SERVICE_URL`.
+
+With the booking and payment services running, and a booking in HOLDING:
+
+```bash
+# 1. Start checkout: the booking becomes PAYMENT_PENDING; the response has a checkoutUrl
+curl -X POST http://localhost:3006/api/payments/checkout \n  -H 'Content-Type: application/json' \n  -d '{"bookingRef":"<ref>","email":"<booking email>"}'
+
+# 2. Open the mock checkout page (the checkoutUrl), then pay, fail or expire the session
+curl http://localhost:3006/api/payments/mock-checkout/<sessionId>
+curl -X POST http://localhost:3006/api/payments/mock-checkout/<sessionId>/pay
+```
+
+`pay`, `fail` and `expire` build the event Stripe would send, sign it with `PAYMENT_WEBHOOK_SECRET` and pass it through the normal webhook handling, signature check included. The response contains the event and its signature. Posting them to `POST /api/payments/webhook` within 5 minutes (header `Stripe-Signature`, the event as the exact JSON body) replays the event; the answer is `duplicate: true` and nothing changes.
+
+Payments that took money for a booking that could not be confirmed are listed at `GET /api/payments/review-queue` (super admin token).
+
+The mock checkout routes exist only outside production.
 
 ## Checks (the same ones CI runs)
 

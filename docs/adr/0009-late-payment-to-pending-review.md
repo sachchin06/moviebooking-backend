@@ -20,4 +20,4 @@ Option 3. If a confirmation arrives for a PAYMENT_PENDING booking after `payment
 
 - No seat is sold twice, and no payment silently disappears; the review list shows exactly which bookings need a refund or rebooking.
 - The guest loses the seats while their case is reviewed.
-- The refund itself is not automated. That belongs to the payment service, which does not exist yet. A confirmation for a booking that is already EXPIRED is rejected (422) and will need the same treatment there.
+- The refund itself is not automated. The payment service records that one is needed (`refund_status = 'REQUIRED'` with a reason) and lists it in `GET /api/payments/review-queue` for super admins. It does the same when the booking was already EXPIRED or FAILED, so confirm answered 422, and when a booking is paid twice ([ADR 0011](0011-webhook-events-count-once.md)). Issuing the refund is still done by hand.

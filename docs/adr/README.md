@@ -14,3 +14,4 @@ Each record states the problem, the options considered, the decision, and what i
 | [0008](0008-encrypted-public-ids.md) | Public IDs are encrypted with AES-256-GCM |
 | [0009](0009-late-payment-to-pending-review.md) | A payment after the deadline goes to PENDING_REVIEW |
 | [0010](0010-shared-database.md) | One shared database, with tables owned per service |
+| [0011](0011-webhook-events-count-once.md) | Each payment webhook event counts once, backed by unique indexes |
